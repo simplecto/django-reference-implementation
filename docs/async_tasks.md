@@ -103,3 +103,30 @@ At-most-once / at-least-once semantics
 Task idopentency
 The Takeaway
 This was a bit more to unpack than I thought. The takeaway here is that a While/Do loop can deliver a lot of value (at sufficient scale) before you have to start stacking more services, protocols, formats, and more.
+
+## Run two workers on the same reports
+
+Use a fresh PostgreSQL development database. From the project root, queue two days of worker error counts and enable the [report worker](../src/myapp/management/commands/error_report_worker.py).
+
+```sh
+uv run src/manage.py migrate
+uv run src/manage.py shell -c '
+from datetime import timedelta
+from django.utils import timezone
+from myapp.models import DailyErrorReport, WorkerConfiguration
+
+for age in (2, 1):
+    DailyErrorReport.objects.get_or_create(day=timezone.localdate() - timedelta(days=age))
+WorkerConfiguration.objects.get_or_create(name="error_report_worker", defaults={"is_enabled": True})
+'
+```
+
+Run `uv run src/manage.py error_report_worker` in two terminals. If the worker was already configured but disabled, enable it in the admin. Check progress from another terminal.
+
+```sh
+uv run src/manage.py shell -c 'from myapp.models import DailyErrorReport; print(list(DailyErrorReport.objects.order_by("day").values_list("day", "error_count")))'
+```
+
+`None` means pending. Zero is a finished report. Stop both workers with Ctrl+C when both counts are present. A day is the request key, so repeating setup keeps its saved count.
+
+Run `uv run src/manage.py test myapp.tests.test_error_report_worker` on PostgreSQL to see the overlap. One transaction holds the first day while another finishes the second. Rolling back the first leaves it available again. The count commits once per day, but the calculation can repeat. Keep external effects like sending email out of this transaction.
